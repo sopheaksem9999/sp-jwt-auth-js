@@ -16,8 +16,33 @@ export interface Session {
   [k: string]: unknown;
 }
 
+/**
+ * The `endpoints` for the session routes `sopheak/sp-jwt-auth` 1.1.0 ships when
+ * `session_routes.enabled` is on (default prefix `auth/sessions`). Spread them next to your own endpoints and
+ * pass `host: 'sp-jwt-auth'` to `sessions()`:
+ *
+ * ```ts
+ * createJwtAuth({ baseUrl, endpoints: { ...mine, ...spJwtAuthSessionEndpoints }, mode });
+ * sessions(auth, { host: 'sp-jwt-auth' });
+ * ```
+ *
+ * A host that changed `session_routes.route_prefix` builds its own paths instead.
+ */
+export const spJwtAuthSessionEndpoints = Object.freeze({
+  sessions: '/auth/sessions',
+  sessionRevoke: '/auth/sessions/:sid',
+  sessionRevokeOthers: '/auth/sessions',
+  deviceRevoke: '/auth/sessions/devices/:deviceId',
+});
+
 /** Options for `sessions(auth, options)`. */
 export interface SessionsOptions {
+  /**
+   * `'sp-jwt-auth'`: the host uses the package's own routes (`spJwtAuthSessionEndpoints`). `revokeOthers()` then sends
+   * `DELETE` with no body, because the server keeps the session of the bearer token itself, so it also works
+   * for a token without a `sid` claim.
+   */
+  host?: 'sp-jwt-auth';
   /** HTTP method of `revoke` and `revokeDevice`; default `'DELETE'` (the spec allows POST or DELETE: it is a host route). */
   method?: 'POST' | 'DELETE';
   /**
@@ -38,7 +63,7 @@ export interface SessionsModule {
   revoke(sid: string): Promise<void>;
   /**
    * `POST endpoints.sessionRevokeOthers` with `{ except_sid: <current sid> }` (host-defined
-   * default, see `revokeOthersBody`). Throws `not_configured` ("no current session id") without a
+   * default, see `revokeOthersBody`), or `DELETE` with no body when `host: 'sp-jwt-auth'`. Throws `not_configured` ("no current session id") without a
    * request when the access token has no `sid`: an empty exception would revoke this session too.
    */
   revokeOthers(): Promise<void>;
@@ -55,6 +80,24 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 function unknownError(message: string, cause?: unknown): SpAuthError {
   // No `body`; the cause is reduced to name/status/code (a malformed response may carry secrets).
   return new SpAuthError({ status: 0, code: 'unknown', message, module: MODULE, cause: sanitizedCause(cause) });
+}
+
+/** Package routes answer snake_case; add the camelCase names of `Session` next to them (the originals stay). */
+const ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ['device_id', 'deviceId'],
+  ['device_name', 'deviceName'],
+  ['ip_address', 'ip'],
+  ['user_agent', 'userAgent'],
+  ['created_at', 'createdAt'],
+  ['last_used_at', 'lastActiveAt'],
+];
+
+function withCamelAliases(s: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...s };
+  for (const [snake, camel] of ALIASES) {
+    if (out[camel] === undefined && out[snake] !== undefined && out[snake] !== null) out[camel] = out[snake];
+  }
+  return out;
 }
 
 /** Replaces `:name` in a configured route with the URL-encoded value; dot segments and empty values are refused. */
@@ -101,7 +144,7 @@ export function sessions(auth: JwtAuth, options: SessionsOptions = {}): Sessions
       }
       if (!Array.isArray(value) || !value.every(isRecord)) throw unknownError('Response was not a list of sessions');
       const sid = currentSid();
-      return value.map((s) => ({ ...s, current: sid !== null && s.id !== undefined && s.id !== null && String(s.id) === sid }) as Session);
+      return value.map((s) => ({ ...withCamelAliases(s), current: sid !== null && s.id !== undefined && s.id !== null && String(s.id) === sid }) as Session);
     },
 
     async revoke(sid) {
@@ -116,6 +159,11 @@ export function sessions(auth: JwtAuth, options: SessionsOptions = {}): Sessions
       const endpoint = auth.endpoint('sessionRevokeOthers', MODULE);
       await auth.ready();
       const sid = currentSid();
+      if (options.host === 'sp-jwt-auth' && !options.revokeOthersBody) {
+        await auth.http<unknown>({ method: 'DELETE', endpoint, bearer: true, module: MODULE });
+
+        return;
+      }
       let body: Record<string, unknown>;
       if (options.revokeOthersBody) {
         body = options.revokeOthersBody(sid);

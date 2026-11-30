@@ -1,6 +1,6 @@
 # `@sokpheak/sp-jwt-auth/sessions`
 
-Client for session and device revocation. Backend: `JwtTokenService::activeSessionsForUser`, `revokeSession`, `revokeAllForUser`, `revokeDevice` (`src/Services/JwtTokenService.php:252-335`), part of the core token service (no config flag). The package ships **no routes**: they are **host-owned** and configured through `endpoints`. An unset endpoint throws `SpAuthError('not_configured', module 'sessions')` with no request made.
+Client for session and device revocation. Backend: `JwtTokenService::activeSessionsForUser`, `revokeSession`, `revokeAllForUser`, `revokeDevice` (`src/Services/JwtTokenService.php:252-335`), part of the core token service (no config flag). The routes are **host-owned** and configured through `endpoints`; since `sopheak/sp-jwt-auth` 1.1.0 the package can serve them itself (opt-in, see below). An unset endpoint throws `SpAuthError('not_configured', module 'sessions')` with no request made.
 
 ```ts
 import { sessions } from '@sokpheak/sp-jwt-auth/sessions';
@@ -26,6 +26,28 @@ A `sessionRevoke` / `deviceRevoke` endpoint without its `:sid` / `:deviceId` pla
 `revokeDevice` does **not** clear local state, even if that device holds the current session: use `list()` then `revoke(sid)` for the current one, or call `auth.clearSession()` yourself.
 
 Authenticated calls here rely on proactive refresh (`getAccessToken` refreshes ahead of expiry); unlike `auth.whoami()`, which retries once on a 401 through the refresh engine, a 401 is surfaced as an error.
+
+## With the package's own routes (`sopheak/sp-jwt-auth` 1.1.0)
+
+Turn on `session_routes.enabled` (`SP_JWT_SESSION_ROUTES_ENABLED=true`) on the backend, then:
+
+```ts
+// typecheck
+import { createJwtAuth, memoryStore, userSession } from '@sokpheak/sp-jwt-auth';
+import { sessions, spJwtAuthSessionEndpoints } from '@sokpheak/sp-jwt-auth/sessions';
+
+const auth = createJwtAuth({
+  baseUrl: 'https://api.example.com',
+  endpoints: { ...spJwtAuthSessionEndpoints },
+  mode: userSession({ storage: memoryStore() }),
+});
+const s = sessions(auth, { host: 'sp-jwt-auth' });
+
+const list = await s.list(); // [{ id, current, deviceId, deviceName, ip, userAgent, lastActiveAt, createdAt, ... }]
+await s.revokeOthers(); // DELETE /auth/sessions, the server keeps this session
+```
+
+`spJwtAuthSessionEndpoints` is `{ sessions: '/auth/sessions', sessionRevoke: '/auth/sessions/:sid', sessionRevokeOthers: '/auth/sessions', deviceRevoke: '/auth/sessions/devices/:deviceId' }` (build your own if you changed `session_routes.route_prefix`). With `host: 'sp-jwt-auth'`, `revokeOthers()` sends `DELETE` with no body, because the server excludes the session of the bearer token, so it also works when the access token has no `sid` claim. The package answers snake_case (`device_id`, `ip_address`, `user_agent`, `last_used_at`, `created_at`); `list()` adds the camelCase names above next to them. Another user's session or device answers `404`.
 
 ## Decision: `except_sid` (host-defined)
 
